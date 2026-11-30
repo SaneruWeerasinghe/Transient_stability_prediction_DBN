@@ -1,0 +1,8 @@
+# Training (Google Colab already has these)
+numpy
+pandas
+scikit-learn
+matplotlib
+seaborn
+# Interface / feature extraction (Windows, with PSS(R)E 36.6 Python: psspy, dyntools)
+openpyxl

@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+# PSS(R)E outputs and large data
+*.out
+*.sav
+*.snp
+*_messages.txt
+predictions_log.csv
+tsa_interface_settings.json
