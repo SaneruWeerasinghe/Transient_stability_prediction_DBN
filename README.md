@@ -8,7 +8,7 @@ Predicting, **0.42 s (21 cycles) after a fault is cleared**, whether the IEEE 39
 
 **W.N.A.D.S.K. Weerasinghe** ([@SaneruWeerasinghe](https://github.com/SaneruWeerasinghe))
  
-![Methodology](images/Screenshot 2026-11-30 200527.png)
+![Methodology](images/Screenshot%202026-11-30%20200527.png)
 
 ---
 
