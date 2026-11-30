@@ -2,8 +2,11 @@
 
 Predicting, **0.42 s (21 cycles) after a fault is cleared**, whether the IEEE 39-bus (New England) system will stay in synchronism, using rotor-angle trajectories from PSS®E and a Deep Belief Network (DBN).
 
-Mini project by **M.T.L. Munasinghe** and **W.N.A.D.S.K. Weerasinghe**.
-Method based on R. Zhang, J. Wu, B. Li and Y. Lu, *“Transient Stability Prediction of Power Systems Based on Deep Belief Networks”*, IEEE, 2018.
+## Authors and contributions
+| Name | GitHub | Main contributions |
+|---|---|---|
+| M.T.L. Munasinghe |
+| W.N.A.D.S.K. Weerasinghe | @SaneruWeerasinghe 
 
 ![Methodology](images/methodology.png)
 
