@@ -48,7 +48,8 @@ flowchart LR
 - `Dataset_Creation_Paper.py`: an alternative generator following the paper’s random-dispatch operating points (resumable).
 
 ### Step 2 — Extract the 27 features · `02_feature_extraction/`
-- `cluster_features_excel_timing.py`: reads each `.out` file, finds the sample 21 cycles after clearing and computes the **27 trajectory-cluster features** (position F1–F9, gradient F10–F15, curvature F16–F21, acceleration F22–F27), plus the label (unstable if the largest angle difference exceeds 360°).
+- `cluster_features.py`: computes the **27 trajectory-cluster features** from the 10 rotor angles in each `.out` file and writes them to a CSV with the stability label.
+- `cluster_features_excel_timing.py`: same features, but reads each case’s own fault-clearing time; it reads each `.out` file, finds the sample 21 cycles after clearing and computes the **27 trajectory-cluster features** (position F1–F9, gradient F10–F15, curvature F16–F21, acceleration F22–F27), plus the label (unstable if the largest angle difference exceeds 360°).
 - `Extract_Dataset_All_Cycles.py`: builds datasets for every odd cycle count 1–81, used for the accuracy-vs-cycles study.
 - Feature definitions and equations: [`docs/27_Features_Table.docx`](docs/27_Features_Table.docx) and the image below.
 
@@ -110,12 +111,12 @@ Typical timing: PSS®E simulation 0.2–0.4 s, reading the `.out` file ≈ 0.08 
 ### Requirements
 - **PSS®E 36.6 (Xplore or licensed)** with Python 3 (`psspy`, `dyntools`) — Windows.
 - Python packages: see [`requirements.txt`](requirements.txt).
-- IEEE 39-bus `.raw` and `.dyr` files (from your PSS®E installation / course material).
+- IEEE 39-bus case files, included in [`ieee39_case/`](ieee39_case): `IEEE39BusPowerSystemLoadInterptible.raw` (network and power flow) and `IEEE39BusPowerSystem.dyr` (GENROU generators, IEEET1 exciters, TGOV1 governors).
 
 ### Quick start
 1. **Dataset**: edit the RAW / DYR / output paths at the top of `01_dataset_generation/Dataset_Creation.py` and run it from PSS®E or a Python that can import `psspy`.
 2. **Features**: set the `.out` folder, `FREQUENCY = 50` and `TARGET_CYCLES = 21` in `02_feature_extraction/cluster_features_excel_timing.py`, run it to get `cluster_features_21cycles.csv`.
-3. **Training**: open `03_model_training/DBN_Transient_Stability_Final.ipynb` in Google Colab, run all cells, upload the CSV when asked, download `dbn_tsa_params.npz` at the end and place it in `models/` (the trained model used for the results above is already included there).
+3. **Training**: open `03_model_training/DBN_Transient_Stability_Final.ipynb` in Google Colab, run all cells, upload the CSV when asked (the dataset used is included: `data/cluster_features_21cycles.csv`), download `dbn_tsa_params.npz` at the end and place it in `models/` (the trained model used for the results above is already included there).
 4. **Interface**: keep `TSA_DBN_Interface.py` and `Simulate_and_Predict_IEEE39.py` in the same folder, then
    ```bash
    python TSA_DBN_Interface.py
@@ -129,6 +130,7 @@ Typical timing: PSS®E simulation 0.2–0.4 s, reading the `.out` file ≈ 0.08 
 ## Repository structure
 
 ```
+ieee39_case/             IEEE 39-bus PSS®E case: .raw and .dyr
 01_dataset_generation/   PSS®E simulation scripts (dataset creation)
 02_feature_extraction/   27-feature extraction from .out files
 03_model_training/       Colab notebooks (final DBN, accuracy vs cycles, rotor-angle inputs)
@@ -136,7 +138,7 @@ Typical timing: PSS®E simulation 0.2–0.4 s, reading the `.out` file ≈ 0.08 
 images/                  methodology, training figures, interface screenshots
 docs/                    27-feature table (Word)
 models/                  trained DBN (dbn_tsa_params.npz, 27-64-64-2)
-data/                    put the feature CSVs here
+data/                    cluster_features_21cycles.csv (5,863 cases × 27 features + label)
 ```
 
 ---
