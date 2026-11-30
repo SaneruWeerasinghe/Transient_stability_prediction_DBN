@@ -100,7 +100,7 @@ What the interface does:
 
 | Stable case, correct | Unstable case, correct |
 |---|---|
-| ![](images/interface/stable_correct_bus16.png) | ![](images/interface/unstable_correct_line22-23.png) |
+| ![](images/interface/stable_correct_bus16.png) | ![](images/interface/interface_unstable_bus16_0p2s.png) |
 
 Typical timing: PSS®E simulation 0.2–0.4 s, reading the `.out` file ≈ 0.08 s, features ≈ 0.4 ms, DBN ≈ 0.25 ms.
 
