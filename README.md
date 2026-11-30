@@ -85,13 +85,15 @@ Other notebooks: `DBN_Accuracy_vs_Cycles.ipynb` (accuracy for 1–81 cycles) and
 ![Accuracy vs cycles](images/training/accuracy_vs_cycles.png)
 
 ### Step 4 — Real-time simulate-and-predict interface · `04_realtime_interface/`
-- `TSA_DBN_Interface.py`: desktop GUI (Tkinter + Matplotlib).
+![Interface](images/interface/interface_unstable_bus16_0p2s.png)
+
+- `TSA_DBN_Interface.py`: desktop GUI (Tkinter + Matplotlib). A **DBN model** selector switches between the main model (27 cluster features at 21 cycles) and an optional second model (raw rotor angles at 33 cycles).
 - `Simulate_and_Predict_IEEE39.py`: the engine (PSS®E simulation, feature extraction, DBN prediction, timing, logging). Can also be run on its own.
 - `tsa_realtime_predict.py`: standalone predictor for an existing `.out` file.
 - `Single_Simulation_IEEE39.py`: simulation only (no prediction).
 
 What the interface does:
-1. Choose load level (40–108 %), event type, bus / line, fault duration (0.01–1.0 s) and simulation time.
+1. Choose the DBN model, load level (40–110 %), event type, bus / line, fault duration (0.01–1.0 s) and simulation time.
 2. PSS®E runs the case → rotor angles → 27 features at 21 cycles → DBN prediction.
 3. Shows the prediction (green STABLE / red UNSTABLE) with probabilities, the **simulated outcome** (360° rule) with a correct / wrong check, the warning time, a timing breakdown, the rotor-angle plot, run history and PSS®E messages.
 
@@ -113,14 +115,14 @@ Typical timing: PSS®E simulation 0.2–0.4 s, reading the `.out` file ≈ 0.08 
 ### Quick start
 1. **Dataset**: edit the RAW / DYR / output paths at the top of `01_dataset_generation/Dataset_Creation.py` and run it from PSS®E or a Python that can import `psspy`.
 2. **Features**: set the `.out` folder, `FREQUENCY = 50` and `TARGET_CYCLES = 21` in `02_feature_extraction/cluster_features_excel_timing.py`, run it to get `cluster_features_21cycles.csv`.
-3. **Training**: open `03_model_training/DBN_Transient_Stability_Final.ipynb` in Google Colab, run all cells, upload the CSV when asked, download `dbn_tsa_params.npz` at the end and place it in `models/`.
+3. **Training**: open `03_model_training/DBN_Transient_Stability_Final.ipynb` in Google Colab, run all cells, upload the CSV when asked, download `dbn_tsa_params.npz` at the end and place it in `models/` (the trained model used for the results above is already included there).
 4. **Interface**: keep `TSA_DBN_Interface.py` and `Simulate_and_Predict_IEEE39.py` in the same folder, then
    ```bash
    python TSA_DBN_Interface.py
    ```
-   Under **Files**, select the RAW, DYR and `models/dbn_tsa_params.npz` (paths are remembered).
+   Under **Files**, select the RAW, DYR and `models/dbn_tsa_params.npz` (paths are remembered). The rotor-angle model (`dbn_tsa_bundle.pkl`) is optional and not included.
 
-> The scripts contain example Windows paths (e.g. `C:\Users\...\dbn_tsa_params.npz`, `C:\Program Files\PTI\PSSE36\...`). Change them to your own installation.
+> The scripts contain the authors' Windows paths (e.g. `D:\...\ieee39 bus\...`, `C:\Program Files\PTI\PSSE36\...`). Change `RAW_FILE`, `DYR_FILE`, `OUTPUT_FOLDER` and `MODEL_PATH` at the top of `Simulate_and_Predict_IEEE39.py` to your own folders, or pick the files in the interface.
 
 ---
 
@@ -133,7 +135,7 @@ Typical timing: PSS®E simulation 0.2–0.4 s, reading the `.out` file ≈ 0.08 
 04_realtime_interface/   GUI, simulate-and-predict engine, standalone predictor
 images/                  methodology, training figures, interface screenshots
 docs/                    27-feature table (Word)
-models/                  put dbn_tsa_params.npz here
+models/                  trained DBN (dbn_tsa_params.npz, 27-64-64-2)
 data/                    put the feature CSVs here
 ```
 

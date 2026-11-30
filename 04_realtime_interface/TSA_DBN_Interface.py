@@ -1,8 +1,12 @@
 """
 TSA DBN Interface - IEEE 39-bus transient stability prediction
 
-    choose a case  ->  PSS(R)E simulation  ->  27 features at 21 cycles
+    choose a case  ->  PSS(R)E simulation  ->  model inputs
                    ->  trained DBN  ->  STABLE / UNSTABLE (+ check against the simulation)
+
+Two DBN models can be switched in the "DBN model" card:
+    * 27 trajectory-cluster features at 21 cycles after fault clearing
+    * raw rotor angles of the generators at 33 cycles after fault clearing
 
 Run it from VS Code or a terminal (not inside PSS(R)E):
 
@@ -61,6 +65,10 @@ END_MIN, END_MAX = 2.0, 30.0            # simulation time range (s)
 
 EVENT_SHORT = ["Bus fault", "Bus fault + bus trip", "Line fault", "Line fault + line trip",
                "Generator trip", "Load disconnection"]
+
+# The two DBN models: key -> (name in the selector, short name for the history table)
+MODEL_CHOICES = {"cluster": ("27 trajectory-cluster features", "27 features"),
+                 "angles": ("Raw rotor angles (10 generators)", "Rotor angles")}
 
 
 # =====================================================================================
@@ -236,8 +244,7 @@ class TSAInterface:
     def __init__(self, root, engine):
         self.root = root
         self.eng = engine
-        self.model = None
-        self.model_path_loaded = None
+        self.models = {}                # model key -> (path, loaded model)
         self.records = {}
         self.run_count = 0
 
@@ -257,6 +264,7 @@ class TSAInterface:
         self._build_variables()
         self._build_layout()
         self._load_settings()
+        self.on_model_change()
         self.on_event_change()
         self.on_load_change()
         self.on_duration_change()
@@ -273,6 +281,8 @@ class TSAInterface:
         self.v_raw = tk.StringVar(value=e.RAW_FILE)
         self.v_dyr = tk.StringVar(value=e.DYR_FILE)
         self.v_model = tk.StringVar(value=e.MODEL_PATH)
+        self.v_model_angles = tk.StringVar(value=e.ANGLE_MODEL_PATH)
+        self.v_model_kind = tk.StringVar(value=MODEL_CHOICES["cluster"][0])
         self.v_outdir = tk.StringVar(value=e.OUTPUT_FOLDER)
         self.v_status = tk.StringVar(value="Ready - choose a case and press Run.")
 
@@ -315,6 +325,16 @@ class TSAInterface:
         side = ScrollFrame(left_col, width=int(370 * self.sf))
         side.pack(side="top", fill="both", expand=True, pady=(0, 8))
         left = side.inner
+
+        c, b = make_card(left, "DBN model")
+        c.pack(fill="x", pady=(0, 10), padx=(0, 6))
+        self.cb_model = ttk.Combobox(b, textvariable=self.v_model_kind, state="readonly",
+                                     values=[v[0] for v in MODEL_CHOICES.values()], font=(FONT, 10))
+        self.cb_model.pack(fill="x")
+        self.cb_model.bind("<<ComboboxSelected>>", lambda ev: self.on_model_change())
+        self.lbl_model_note = tk.Label(b, text="", bg=CARD, fg=MUTED, font=(FONT, 9),
+                                       wraplength=int(320 * self.sf), justify="left")
+        self.lbl_model_note.pack(anchor="w", pady=(6, 0))
 
         c, b = make_card(left, "1 · Operating point", section=True)
         c.pack(fill="x", pady=(0, 10), padx=(0, 6))
@@ -362,10 +382,8 @@ class TSAInterface:
         tk.Label(row, text="s", bg=CARD, fg=MUTED).pack(side="right", padx=(6, 0))
         ttk.Spinbox(row, textvariable=self.v_end, from_=END_MIN, to=END_MAX, increment=1, width=6,
                     font=(FONT, 11)).pack(side="right")
-        tk.Label(b, text="Use 10 s to match the window of the training labels.\n"
-                         "Prediction is made {0} cycles ({1:.2f} s) after the fault is cleared.".format(
-                             e.CYCLE, e.CYCLE / e.FREQUENCY),
-                 bg=CARD, fg=MUTED, font=(FONT, 9), justify="left").pack(anchor="w", pady=(6, 0))
+        self.lbl_sim_note = tk.Label(b, text="", bg=CARD, fg=MUTED, font=(FONT, 9), justify="left")
+        self.lbl_sim_note.pack(anchor="w", pady=(6, 0))      # text set in on_model_change()
 
         ttk.Button(left, text="Open output folder", style="Ghost.TButton",
                    command=self.open_output_folder).pack(fill="x", padx=(0, 6), pady=(2, 0))
@@ -374,8 +392,10 @@ class TSAInterface:
         c.pack(fill="x", pady=(12, 4), padx=(0, 6))
         self._file_row(b, 0, "RAW case", self.v_raw, [("RAW files", "*.raw"), ("All files", "*.*")])
         self._file_row(b, 1, "DYR data", self.v_dyr, [("DYR files", "*.dyr"), ("All files", "*.*")])
-        self._file_row(b, 2, "DBN model", self.v_model, [("Model", "*.npz *.pkl"), ("All files", "*.*")])
-        self._file_row(b, 3, "Output", self.v_outdir, None)
+        self._file_row(b, 2, "DBN 27 feat.", self.v_model, [("Model", "*.npz *.pkl"), ("All files", "*.*")])
+        self._file_row(b, 3, "DBN angles", self.v_model_angles,
+                       [("Model", "*.npz *.pkl"), ("All files", "*.*")])
+        self._file_row(b, 4, "Output", self.v_outdir, None)
         b.columnconfigure(1, weight=1)
 
         # ---------------- right side
@@ -425,8 +445,11 @@ class TSAInterface:
             bold = key == "total"
             if bold:
                 tk.Frame(b, bg=BORDER, height=1).grid(row=2 * i, column=0, columnspan=2, sticky="we", pady=4)
-            tk.Label(b, text=text, bg=CARD, fg=TEXT if bold else MUTED,
-                     font=(FONT, 10, "bold" if bold else "normal")).grid(row=2 * i + 1, column=0, sticky="w")
+            name_lbl = tk.Label(b, text=text, bg=CARD, fg=TEXT if bold else MUTED,
+                                font=(FONT, 10, "bold" if bold else "normal"))
+            name_lbl.grid(row=2 * i + 1, column=0, sticky="w")
+            if key == "feat":
+                self.lbl_feat_row = name_lbl        # "27 features" / "Rotor angles"
             lbl = tk.Label(b, text="—", bg=CARD, fg=TEXT, font=(MONO, 10, "bold" if bold else "normal"))
             lbl.grid(row=2 * i + 1, column=1, sticky="e")
             self.time_labels[key] = lbl
@@ -463,10 +486,10 @@ class TSAInterface:
         nb.add(f_hist, text="History")
         nb.add(f_msg, text="Messages")
 
-        cols = ("n", "case", "load", "event", "loc", "dur", "pred", "pst", "true", "ok")
-        heads = ("#", "OUT file", "Load %", "Event", "Location", "Duration (s)",
+        cols = ("n", "case", "load", "event", "loc", "dur", "model", "pred", "pst", "true", "ok")
+        heads = ("#", "OUT file", "Load %", "Event", "Location", "Duration (s)", "Model",
                  "Prediction", "P(stable)", "Simulated", "Result")
-        widths = (40, 300, 65, 170, 75, 90, 95, 80, 95, 85)
+        widths = (40, 300, 65, 170, 75, 90, 95, 95, 80, 95, 85)
         self.tree = ttk.Treeview(f_hist, columns=cols, show="headings", height=5)
         for col, head, w in zip(cols, heads, widths):
             self.tree.heading(col, text=head)
@@ -503,6 +526,40 @@ class TSAInterface:
         ttk.Button(parent, text="…", width=3, style="Chip.TButton", command=browse).grid(row=row, column=2)
 
     # ------------------------------------------------------------------ input handling
+    def model_key(self):
+        for key, (name, _) in MODEL_CHOICES.items():
+            if name == self.v_model_kind.get():
+                return key
+        return "cluster"
+
+    def model_cycle(self):
+        return self.eng.MODEL_CYCLES[self.model_key()]
+
+    def model_path_var(self):
+        return self.v_model_angles if self.model_key() == "angles" else self.v_model
+
+    def on_model_change(self):
+        e = self.eng
+        key = self.model_key()
+        cyc = self.model_cycle()
+        if key == "angles":
+            note = ("Input: rotor angles of the 10 generators (Gen 31 is the reference, so 9 are "
+                    "used), taken {0} cycles ({1:.2f} s) after the fault is cleared.")
+        else:
+            note = ("Input: 27 trajectory-cluster features of the rotor angles, taken {0} cycles "
+                    "({1:.2f} s) after the fault is cleared.")
+        self.lbl_model_note.configure(text=note.format(cyc, cyc / e.FREQUENCY))
+        self.lbl_sim_note.configure(text="Use 10 s to match the window of the training labels.\n"
+                                         "Prediction is made {0} cycles ({1:.2f} s) after the fault "
+                                         "is cleared.".format(cyc, cyc / e.FREQUENCY))
+        self.lbl_feat_row.configure(text=MODEL_CHOICES[key][1])
+        loaded = self.models.get(key)
+        if loaded and loaded[0] == self.model_path_var().get() and loaded[1] is not None:
+            self.lbl_model.configure(text="  ●  model loaded: {0}  ".format(os.path.basename(loaded[0])),
+                                     fg="#bbf7d0", bg="#14532d")
+        else:
+            self.lbl_model.configure(text="  model not loaded  ", fg="#cbd5e1", bg="#1e293b")
+
     def event_index(self):
         return list(self.eng.FAULT_TYPES).index(self.v_event.get())
 
@@ -590,10 +647,11 @@ class TSAInterface:
         except ValueError:
             raise ValueError("Simulation time must be a number (seconds).")
         clear = e.FAULT_TIME + (duration or 0.0)
-        needed = clear + e.CYCLE / e.FREQUENCY
+        cyc = self.model_cycle()
+        needed = clear + cyc / e.FREQUENCY
         if end_time <= needed:
             raise ValueError("Simulation time must be longer than {0:.2f} s (fault cleared at {1:.2f} s "
-                             "+ {2} cycles).".format(needed, clear, e.CYCLE))
+                             "+ {2} cycles).".format(needed, clear, cyc))
         return percentage, k, target, duration, end_time
 
     def apply_files(self):
@@ -607,16 +665,22 @@ class TSAInterface:
         os.makedirs(e.OUTPUT_FOLDER, exist_ok=True)
 
     def ensure_model(self):
-        path = self.v_model.get()
-        if self.model is not None and self.model_path_loaded == path:
-            return self.model
+        key = self.model_key()
+        path = self.model_path_var().get()
+        cached = self.models.get(key)
+        if cached and cached[0] == path and cached[1] is not None:
+            return cached[1]
         self.eng.MODEL_PATH = path
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            self.model = self.eng.load_model()
+            model = self.eng.load_model()
+        if model is not None and model.kind != key:      # file of the other model type chosen
+            print("The file chosen for '{0}' contains the '{1}' model - check 'Files'.".format(
+                MODEL_CHOICES[key][0], MODEL_CHOICES[model.kind][0]), file=buf)
+            model = None
         self.log(buf.getvalue())
-        self.model_path_loaded = path if self.model is not None else None
-        if self.model is None:
+        self.models[key] = (path, model)
+        if model is None:
             self.lbl_model.configure(text="  model not loaded  ", fg="#fecaca", bg="#450a0a")
             messagebox.showwarning("Model", "The DBN model could not be loaded, so only the simulation "
                                             "will run.\n\nCheck the DBN model file under 'Files'.\n\n"
@@ -624,7 +688,7 @@ class TSAInterface:
         else:
             self.lbl_model.configure(text="  ●  model loaded: {0}  ".format(os.path.basename(path)),
                                      fg="#bbf7d0", bg="#14532d")
-        return self.model
+        return model
 
     # ------------------------------------------------------------------ run
     def on_run(self):
@@ -664,7 +728,8 @@ class TSAInterface:
                     if e.LOG_CSV:
                         e.log_prediction(out_file, percentage, k, target, duration, pred, sim_s)
             result = {"out_file": out_file, "percentage": percentage, "event": k, "target": target,
-                      "duration": duration, "end_time": end_time, "sim_s": sim_s, "pred": pred}
+                      "duration": duration, "end_time": end_time, "sim_s": sim_s, "pred": pred,
+                      "model_key": self.model_key()}
         except Exception as err:
             self.log(buf.getvalue())
             self.set_status("Stopped: {0}".format(err))
@@ -704,7 +769,7 @@ class TSAInterface:
             self.lbl_check.configure(text="✓  Correct prediction" if ok else "✗  Wrong prediction",
                                      fg=GREEN if ok else RED, bg=GREEN_SOFT if ok else RED_SOFT)
             msg = "Prediction made at t = {0:.3f} s ({1} cycles after clearing).".format(
-                p["actual_time"], self.eng.CYCLE)
+                p["actual_time"], p["cycle"])
             if p["time_360"] is not None:
                 lead = p["time_360"] - p["actual_time"]
                 if lead > 0:
@@ -720,6 +785,9 @@ class TSAInterface:
             self.lbl_check.configure(text="", bg=CARD)
             self.lbl_warning.configure(text="")
             times = {"sim": r["sim_s"]}
+        mkey = r.get("model_key", "cluster")
+        self.lbl_pred_title.configure(text="DBN PREDICTION  ·  " + MODEL_CHOICES[mkey][1].upper())
+        self.lbl_feat_row.configure(text=MODEL_CHOICES[mkey][1])
         for key, lbl in self.time_labels.items():
             v = times.get(key)
             lbl.configure(text="—" if v is None else
@@ -824,15 +892,17 @@ class TSAInterface:
         e = self.eng
         loc = "{0}-{1}".format(*r["target"]) if isinstance(r["target"], tuple) else str(r["target"])
         dur = "—" if r["duration"] is None else "{0:g}".format(r["duration"])
+        mname = MODEL_CHOICES[r.get("model_key", "cluster")][1]
         if p is not None:
             ok = p["true_label"] == p["label"]
             values = (self.run_count, os.path.basename(r["out_file"]), e.fmt_pct(r["percentage"]),
-                      EVENT_SHORT[r["event"]], loc, dur, p["label_name"], "{0:.3f}".format(p["p_stable"]),
+                      EVENT_SHORT[r["event"]], loc, dur, mname, p["label_name"],
+                      "{0:.3f}".format(p["p_stable"]),
                       "STABLE" if p["true_label"] == 1 else "UNSTABLE", "✓ Correct" if ok else "✗ Wrong")
             tags = ("correct" if ok else "wrong",)
         else:
             values = (self.run_count, os.path.basename(r["out_file"]), e.fmt_pct(r["percentage"]),
-                      EVENT_SHORT[r["event"]], loc, dur, "—", "—", "—", "—")
+                      EVENT_SHORT[r["event"]], loc, dur, mname, "—", "—", "—", "—")
             tags = ()
         item = self.tree.insert("", 0, values=values, tags=tags)
         self.records[item] = r
@@ -867,14 +937,18 @@ class TSAInterface:
         except Exception:
             return
         for key, var in (("raw", self.v_raw), ("dyr", self.v_dyr), ("model", self.v_model),
+                         ("model_angles", self.v_model_angles),
                          ("outdir", self.v_outdir), ("end", self.v_end)):
             if s.get(key):
                 var.set(s[key])
+        if s.get("model_kind") in MODEL_CHOICES:
+            self.v_model_kind.set(MODEL_CHOICES[s["model_kind"]][0])
 
     def on_close(self):
         try:
             with open(SETTINGS_FILE, "w") as f:
                 json.dump({"raw": self.v_raw.get(), "dyr": self.v_dyr.get(), "model": self.v_model.get(),
+                           "model_angles": self.v_model_angles.get(), "model_kind": self.model_key(),
                            "outdir": self.v_outdir.get(), "end": self.v_end.get()}, f, indent=2)
         except Exception:
             pass

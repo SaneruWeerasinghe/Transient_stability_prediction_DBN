@@ -31,11 +31,9 @@ except NameError:
     INSIDE_PSSE = False
 
 import os
-import io
 import re
 import csv
 import math
-import contextlib
 import glob
 import time as _time
 import subprocess
@@ -87,16 +85,22 @@ OPEN_IN_PSSE = False # True = also start PSS(R)E after the run (open the .out th
 # ---------------------------------------------------------
 
 PREDICT = True
-MODEL_PATH = r"C:\Users\Saneru\Downloads\dbn_results\dbn_tsa_params.npz"   # or the .pkl bundle
+MODEL_PATH = r"D:\Aca sem 7\Data analytics in power systems\Trained models\dbn_model_27_features\dbn_tsa_params.npz"   # or the .pkl bundle
 CYCLE = 21           # cycles after fault clearing at which the features are taken
 TRAINED_CYCLE = 21   # cycle the model was trained on (CYCLE should normally equal this)
+
+# Second model: the raw rotor angles of the generators (gen1 ... gen10, gen2 = reference
+# machine bus 31 is dropped) taken ANGLE_CYCLE cycles after fault clearing.
+# The model type is detected from the feature names stored in the model file, so
+# MODEL_PATH may point to either model.
+ANGLE_MODEL_PATH = r"D:\Aca sem 7\Data analytics in power systems\Trained models\dbn_rotor_angle_results\dbn_tsa_bundle.pkl"
+ANGLE_CYCLE = 33     # cycles after fault clearing at which the rotor angles are taken
+MODEL_CYCLES = {"cluster": CYCLE, "angles": ANGLE_CYCLE}
 FREQUENCY = 50.0     # Hz (cycles -> seconds, same as the feature-extraction script)
 ANGLE_CHANNELS = list(range(1, 11))   # channels 1-10 = the 10 rotor angles
 ANGLE_LIMIT = 360.0  # stability rule used for the training labels
 LOG_CSV = True       # append every case to "predictions_log.csv" in OUTPUT_FOLDER
 USE_COLOURS = not INSIDE_PSSE   # coloured prediction in the terminal (green = stable, red = unstable)
-SHOW_PSSE_MESSAGES = False      # False = save PSS(R)E's run messages to <out file>_messages.txt
-                                # (printing them to the terminal slows the timed simulation down)
 SHOW_PREDICTION_ON_PLOT = False # True = also show the prediction box on the plot
 
 PSSE_EXE = r""       # leave empty to search automatically, or paste the full path, e.g.
@@ -129,7 +133,7 @@ percentages = [70, 75, 80, 85, 90, 95, 100, 102, 104, 106, 107]
 
 # Any load level in this range is accepted (%)
 LOAD_MIN = 40.0
-LOAD_MAX = 108.0
+LOAD_MAX = 110.0
 fault_durations = [0.1, 0.2, 0.3, 0.5]
 
 # Simulation timing (seconds)
@@ -685,10 +689,32 @@ class TSAModel:
         else:
             raise ValueError("Model file must be .npz or .pkl, got: " + path)
         self.path = path
-        if self.features is not None and list(self.features) != feature_names:
+        n_in = len(self.scale)
+        feats = list(self.features) if self.features is not None else None
+        if feats is None and n_in == len(feature_names):
+            feats = list(feature_names)
+        if feats == feature_names:
+            # 27 trajectory-cluster features
+            self.kind = "cluster"
+            self.cycle = CYCLE
+            self.angle_channels = None
+        elif feats is not None and feats and all(re.fullmatch(r"gen\d+", f) for f in feats):
+            # raw rotor angles: genN = N-th rotor-angle channel (gen1 = bus 30, ..., gen10 = bus 39)
+            nums = [int(f[3:]) for f in feats]
+            if min(nums) < 1 or max(nums) > len(ANGLE_CHANNELS):
+                raise ValueError("Model uses generators {0}, but only {1} rotor-angle channels "
+                                 "exist.".format(feats, len(ANGLE_CHANNELS)))
+            self.kind = "angles"
+            self.cycle = ANGLE_CYCLE
+            self.angle_channels = [ANGLE_CHANNELS[n - 1] for n in nums]
+        else:
             raise ValueError(
-                "Feature names/order stored in the model differ from this script's "
-                "feature_names - the model would receive scrambled inputs.")
+                "Feature names/order stored in the model are neither the 27 cluster features "
+                "nor rotor angles (gen1, gen2, ...) - the model would receive scrambled inputs.")
+        self.features = feats
+        if len(feats) != n_in:
+            raise ValueError("Model expects {0} inputs but lists {1} feature names.".format(
+                n_in, len(feats)))
 
     def _load_npz(self, path):
         d = np.load(path, allow_pickle=False)
@@ -703,7 +729,11 @@ class TSAModel:
         self.features = [str(s) for s in d["features"]] if "features" in d.files else None
 
     def _load_bundle(self, path):
+        # Only the numbers (scaler + DBN weights) are taken from the bundle; the pickled
+        # notebook functions are never called (code saved by another Python version,
+        # e.g. 3.13 in Colab, can crash a newer Python such as 3.14).
         import pickle
+        import warnings
         try:
             import cloudpickle  # noqa: F401  (needed to rebuild the notebook classes)
             import sklearn      # noqa: F401
@@ -711,12 +741,17 @@ class TSAModel:
             raise ImportError(
                 "Loading the .pkl bundle needs scikit-learn and cloudpickle. "
                 "Alternatively use dbn_tsa_params.npz.") from e
-        with open(path, "rb") as f:
-            bundle = pickle.load(f)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")      # sklearn version warnings (only arrays are used)
+            with open(path, "rb") as f:
+                bundle = pickle.load(f)
         pipe = bundle["model"]
         steps = pipe.named_steps
         if "scale" not in steps or "dbn" not in steps:
             raise ValueError("Unexpected pipeline layout; steps = " + str(list(steps)))
+        unknown = [s for s in steps if s not in ("slog", "scale", "dbn")]
+        if unknown:
+            raise ValueError("Unsupported preprocessing step(s) in the bundle: " + str(unknown))
         if type(steps["scale"]).__name__ != "MinMaxScaler":
             raise ValueError("Only MinMaxScaler preprocessing is supported here.")
         sc, dbn = steps["scale"], steps["dbn"]
@@ -726,7 +761,7 @@ class TSAModel:
         self.Ws = [np.asarray(w, float) for w in dbn.Ws_]
         self.bs = [np.asarray(b, float) for b in dbn.bs_]
         self.classes = np.asarray(dbn.classes_)
-        self.features = list(bundle.get("features", feature_names))
+        self.features = list(bundle["features"]) if "features" in bundle else None
 
     def preprocess(self, X):
         X = np.asarray(X, dtype=float)
@@ -757,7 +792,10 @@ def load_model():
         t0 = _time.perf_counter()
         model = TSAModel(MODEL_PATH)
         print("Model loaded: {0}  ({1:.3f} s)".format(MODEL_PATH, _time.perf_counter() - t0))
-        if CYCLE != TRAINED_CYCLE:
+        if model.kind == "angles":
+            print("Model input: rotor angles {0} at {1} cycles after clearing.".format(
+                ", ".join(model.features), model.cycle))
+        elif CYCLE != TRAINED_CYCLE:
             print("WARNING: CYCLE = {0} but the model was trained on {1}-cycle features.".format(
                 CYCLE, TRAINED_CYCLE))
         return model
@@ -767,20 +805,25 @@ def load_model():
 
 
 def predict_case(model, output_file, fault_duration):
-    """.out file -> 27 features at CYCLE -> DBN prediction, with timings and the true outcome."""
+    """.out file -> model inputs (27 features at CYCLE, or rotor angles at ANGLE_CYCLE)
+    -> DBN prediction, with timings and the true outcome."""
+    cycle = model.cycle
     t0 = _time.perf_counter()
     time, chandata = read_out_file(output_file)
     t_read = _time.perf_counter() - t0
 
     clear_time = FAULT_TIME + fault_duration
-    target_time = clear_time + CYCLE / FREQUENCY
+    target_time = clear_time + cycle / FREQUENCY
     if target_time < time[0] or target_time > time[-1]:
         raise ValueError("Target time {0:.4f} s is outside the simulated time "
                          "[{1:.4f}, {2:.4f}] s".format(target_time, time[0], time[-1]))
 
     t1 = _time.perf_counter()
     idx = closest_index(time, target_time)
-    feats = calculate_27_features(chandata, time, idx)
+    if model.kind == "angles":
+        feats = [float(chandata[ch][idx]) for ch in model.angle_channels]
+    else:
+        feats = calculate_27_features(chandata, time, idx)
     t_feat = _time.perf_counter() - t1
 
     t2 = _time.perf_counter()
@@ -809,6 +852,9 @@ def predict_case(model, output_file, fault_duration):
         "time_360": float(time[crossing]) if crossing is not None else None,
         "t_read": t_read, "t_feat": t_feat, "t_inf": t_inf,
         "features": feats,
+        "feature_names": list(model.features),
+        "kind": model.kind,
+        "cycle": cycle,
     }
 
 
@@ -827,7 +873,7 @@ def print_prediction(r, sim_seconds):
     t_total = r["t_read"] + r["t_feat"] + r["t_inf"]
     print("\n================ DBN PREDICTION ================")
     print("Features taken at : t = {0:.4f} s  ({1} cycles = {2:.3f} s after clearing at {3:.3f} s)".format(
-        r["actual_time"], CYCLE, CYCLE / FREQUENCY, r["clear_time"]))
+        r["actual_time"], r["cycle"], r["cycle"] / FREQUENCY, r["clear_time"]))
     print("PREDICTION        : " + coloured(r["label_name"], r["label"]))
     print("P(stable)         : {0:.4f}".format(r["p_stable"]))
     print("P(unstable)       : {0:.4f}".format(r["p_unstable"]))
@@ -846,23 +892,27 @@ def print_prediction(r, sim_seconds):
     print("Timing")
     print("  PSS(R)E simulation          : {0:9.3f} s".format(sim_seconds))
     print("  Read .out file              : {0:9.4f} s".format(r["t_read"]))
-    print("  27 features                 : {0:9.6f} s".format(r["t_feat"]))
+    print("  {0:28s}: {1:9.6f} s".format(
+        "27 features" if r["kind"] == "cluster" else "Rotor angles", r["t_feat"]))
     print("  DBN prediction              : {0:9.6f} s".format(r["t_inf"]))
     print("  Data processing + prediction: {0:9.4f} s".format(t_total))
     print("================================================")
 
 
 def log_prediction(output_file, percentage, fault_idx, target, duration, r, sim_seconds):
-    path = os.path.join(OUTPUT_FOLDER, "predictions_log.csv")
+    # one log per model type (the input columns differ)
+    name = "predictions_log.csv" if r["kind"] == "cluster" else "predictions_log_rotor_angles.csv"
+    path = os.path.join(OUTPUT_FOLDER, name)
     new = not os.path.exists(path)
     with open(path, "a", newline="") as f:
         w = csv.writer(f)
         if new:
             w.writerow(["OUT_File", "Load_Level", "Event", "Location", "Fault_Duration", "Cycle",
                         "Prediction", "P_stable", "P_unstable", "True_Label", "Correct",
-                        "Max_Spread_deg", "Sim_s", "Read_s", "Features_s", "Predict_s"] + feature_names)
+                        "Max_Spread_deg", "Sim_s", "Read_s", "Features_s", "Predict_s"]
+                       + r["feature_names"])
         w.writerow([os.path.basename(output_file), fmt_pct(percentage), FAULT_TYPES[fault_idx], target,
-                    duration if duration is not None else 0.0, CYCLE, r["label"],
+                    duration if duration is not None else 0.0, r["cycle"], r["label"],
                     round(r["p_stable"], 6), round(r["p_unstable"], 6), r["true_label"],
                     int(r["true_label"] == r["label"]), round(r["max_spread"], 2),
                     round(sim_seconds, 3), round(r["t_read"], 5), round(r["t_feat"], 7),
@@ -1051,24 +1101,9 @@ def main():
             return                          # case could not be opened: nothing else can work
         if ready:
             try:
-                # Messages printed during the run are collected (not shown) so that the
-                # timing measures the simulation, not how fast the terminal shows text
-                buf = io.StringIO()
                 t_sim = _time.perf_counter()
-                try:
-                    with contextlib.redirect_stdout(buf):
-                        run_simulation(fault_idx, target, duration, end_time, output_file)
-                finally:
-                    sim_seconds = _time.perf_counter() - t_sim
-                    messages = buf.getvalue()
-                    if messages:
-                        msg_file = os.path.splitext(output_file)[0] + "_messages.txt"
-                        with open(msg_file, "w") as f:
-                            f.write(messages)
-                        if SHOW_PSSE_MESSAGES:
-                            print(messages)
-                        else:
-                            print("PSS(R)E run messages saved to:", msg_file)
+                run_simulation(fault_idx, target, duration, end_time, output_file)
+                sim_seconds = _time.perf_counter() - t_sim
                 print("\nCompleted:", output_file)
                 summarise(output_file)
 
