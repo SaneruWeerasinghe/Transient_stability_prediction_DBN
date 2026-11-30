@@ -146,7 +146,7 @@ data/                    cluster_features_21cycles.csv (5,863 cases × 27 featur
 ## Limitations and future work
 - **Fixed fault durations** (0.1 / 0.2 / 0.3 / 0.5 s) give few cases near each fault’s critical clearing time, so borderline cases are harder. Example found with the interface: a bus 2 fault cleared at 0.26 s (107 % load) was predicted stable but lost synchronism at 2.57 s.
 
-  ![Limitation example](images/interface/limitation_bus2_0p26s.png)
+  
 - **Slow, multi-swing instabilities** that develop after the 0.42 s window can be missed.
 - **Clean simulated data**: no PMU noise, delay or missing samples; one system and topology.
 - **Future work**: sample clearing times around the CCT, time-adaptive prediction (re-predict with a longer window when unsure), training with PMU noise, comparison with SVM / random forest, larger systems.
