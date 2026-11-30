@@ -45,7 +45,7 @@ flowchart LR
   - 11 load levels (70–107 %), bus faults (with / without bus trip), line faults (with / without line trip), generator trips, load disconnections.
   - Fault durations 0.1 / 0.2 / 0.3 / 0.5 s, fault at t = 1.0 s, 10 s simulation, rotor angles relative to Gen 31.
   - **5,863 cases** in total.
-- `Dataset_Creation_Paper.py`: an alternative generator following the paper’s random-dispatch operating points (resumable).
+
 
 ### Step 2 — Extract the 27 features · `02_feature_extraction/`
 - `cluster_features.py`: computes the **27 trajectory-cluster features** from the 10 rotor angles in each `.out` file and writes them to a CSV with the stability label.
